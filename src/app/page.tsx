@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   StatCard, 
   KeyboardChart, 
@@ -11,42 +11,164 @@ import {
   Icons 
 } from '@/components';
 import { DailyStats, HourlyStats } from '@/types';
-import { generateMockDailyData, generateMockHourlyData } from '@/utils';
+import { generateMockDailyData } from '@/utils';
+
+interface RealtimeStats {
+  keyboardStrokes: number;
+  mouseClicks: number;
+  mouseDistance: number;
+  scrollDistance: number;
+}
+
+const PIXELS_PER_METER_ESTIMATE = 3779.527559055;
 
 export default function Home() {
   const [dailyData, setDailyData] = useState<DailyStats[]>([]);
   const [hourlyData, setHourlyData] = useState<HourlyStats[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [isMonitoring, setIsMonitoring] = useState(false);
+
+  const realtimeStatsRef = useRef<RealtimeStats>({
+    keyboardStrokes: 0,
+    mouseClicks: 0,
+    mouseDistance: 0,
+    scrollDistance: 0,
+  });
+
+  const lastMousePosRef = useRef<{ x: number; y: number } | null>(null);
+  const today = new Date().toISOString().split('T')[0];
+  const currentHour = new Date().getHours();
+
+  const initializeHourlyData = useCallback(() => {
+    const data: HourlyStats[] = [];
+    for (let i = 0; i <= currentHour; i++) {
+      data.push({
+        hour: i,
+        keyboardStrokes: 0,
+        mouseClicks: 0,
+        mouseDistance: 0,
+        scrollDistance: 0,
+      });
+    }
+    return data;
+  }, [currentHour]);
 
   useEffect(() => {
     const initialDaily = generateMockDailyData(7);
-    const initialHourly = generateMockHourlyData();
+    const initialHourly = initializeHourlyData();
+    
+    const todayIndex = initialDaily.findIndex(d => d.date === today);
+    if (todayIndex !== -1) {
+      initialDaily[todayIndex] = {
+        ...initialDaily[todayIndex],
+        keyboardStrokes: 0,
+        mouseClicks: 0,
+        mouseDistance: 0,
+        scrollDistance: 0,
+      };
+    } else {
+      initialDaily.push({
+        date: today,
+        keyboardStrokes: 0,
+        mouseClicks: 0,
+        mouseDistance: 0,
+        scrollDistance: 0,
+      });
+    }
+    
     setDailyData(initialDaily);
     setHourlyData(initialHourly);
+    setIsMonitoring(true);
+  }, [today, initializeHourlyData]);
+
+  const updateStats = useCallback(() => {
+    const stats = realtimeStatsRef.current;
+    
+    setHourlyData(prev => {
+      if (prev.length === 0) return prev;
+      const newData = [...prev];
+      const lastIndex = newData.length - 1;
+      newData[lastIndex] = {
+        ...newData[lastIndex],
+        keyboardStrokes: newData[lastIndex].keyboardStrokes + stats.keyboardStrokes,
+        mouseClicks: newData[lastIndex].mouseClicks + stats.mouseClicks,
+        mouseDistance: newData[lastIndex].mouseDistance + stats.mouseDistance,
+        scrollDistance: newData[lastIndex].scrollDistance + stats.scrollDistance,
+      };
+      return newData;
+    });
+
+    setDailyData(prev => {
+      const todayIndex = prev.findIndex(d => d.date === today);
+      if (todayIndex === -1) return prev;
+      
+      const newData = [...prev];
+      newData[todayIndex] = {
+        ...newData[todayIndex],
+        keyboardStrokes: newData[todayIndex].keyboardStrokes + stats.keyboardStrokes,
+        mouseClicks: newData[todayIndex].mouseClicks + stats.mouseClicks,
+        mouseDistance: newData[todayIndex].mouseDistance + stats.mouseDistance,
+        scrollDistance: newData[todayIndex].scrollDistance + stats.scrollDistance,
+      };
+      return newData;
+    });
+
+    realtimeStatsRef.current = {
+      keyboardStrokes: 0,
+      mouseClicks: 0,
+      mouseDistance: 0,
+      scrollDistance: 0,
+    };
+
+    setLastUpdated(new Date());
+  }, [today]);
+
+  const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') {
+      return;
+    }
+    realtimeStatsRef.current.keyboardStrokes++;
+  }, []);
+
+  const handleMouseDown = useCallback((e: MouseEvent) => {
+    realtimeStatsRef.current.mouseClicks++;
+  }, []);
+
+  const handleMouseMove = useCallback((e: MouseEvent) => {
+    const lastPos = lastMousePosRef.current;
+    if (lastPos) {
+      const dx = e.clientX - lastPos.x;
+      const dy = e.clientY - lastPos.y;
+      const distancePixels = Math.sqrt(dx * dx + dy * dy);
+      const distanceMeters = distancePixels / PIXELS_PER_METER_ESTIMATE;
+      realtimeStatsRef.current.mouseDistance += distanceMeters;
+    }
+    lastMousePosRef.current = { x: e.clientX, y: e.clientY };
+  }, []);
+
+  const handleWheel = useCallback((e: WheelEvent) => {
+    const scrollAmount = Math.abs(e.deltaY) + Math.abs(e.deltaX);
+    realtimeStatsRef.current.scrollDistance += scrollAmount;
   }, []);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setHourlyData(prev => {
-        if (prev.length === 0) return prev;
-        const lastHour = prev[prev.length - 1];
-        return prev.map((h, i) => 
-          i === prev.length - 1 
-            ? {
-                ...h,
-                keyboardStrokes: h.keyboardStrokes + Math.floor(Math.random() * 10),
-                mouseClicks: h.mouseClicks + Math.floor(Math.random() * 5),
-                mouseDistance: h.mouseDistance + Math.floor(Math.random() * 2),
-                scrollDistance: h.scrollDistance + Math.floor(Math.random() * 50),
-              }
-            : h
-        );
-      });
-      setLastUpdated(new Date());
-    }, 3000);
+    if (!isMonitoring) return;
 
-    return () => clearInterval(interval);
-  }, []);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('wheel', handleWheel, { passive: true });
+
+    const updateInterval = setInterval(updateStats, 1000);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('wheel', handleWheel);
+      clearInterval(updateInterval);
+    };
+  }, [isMonitoring, handleKeyDown, handleMouseDown, handleMouseMove, handleWheel, updateStats]);
 
   const todayData = dailyData[dailyData.length - 1];
   const yesterdayData = dailyData[dailyData.length - 2];
@@ -90,8 +212,14 @@ export default function Home() {
                 实时监控键盘敲击、鼠标点击、移动距离和滚动距离统计数据
               </p>
             </div>
-            <div className="text-sm text-gray-500 dark:text-gray-400">
-              最后更新: {lastUpdated.toLocaleTimeString('zh-CN')}
+            <div className="flex flex-col items-end gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                <span className="text-sm text-green-600 dark:text-green-400">正在监控中</span>
+              </div>
+              <div className="text-sm text-gray-500 dark:text-gray-400">
+                最后更新: {lastUpdated.toLocaleTimeString('zh-CN')}
+              </div>
             </div>
           </div>
         </header>
@@ -126,6 +254,18 @@ export default function Home() {
             color="bg-purple-100 dark:bg-purple-900/30"
             change={yesterdayData ? calculateChange(todayData.scrollDistance, yesterdayData.scrollDistance) : undefined}
           />
+        </div>
+
+        <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl p-4 mb-8">
+          <div className="flex items-start gap-3">
+            <Icons.Activity className="w-5 h-5 text-blue-500 mt-0.5 flex-shrink-0" />
+            <div>
+              <h4 className="text-sm font-semibold text-blue-800 dark:text-blue-200">实时监控说明</h4>
+              <p className="text-sm text-blue-600 dark:text-blue-300 mt-1">
+                现在正在实时监控您的键盘和鼠标操作。试着按下键盘、点击鼠标、移动鼠标或滚动页面，您会看到统计数据实时更新！
+              </p>
+            </div>
+          </div>
         </div>
 
         <div className="space-y-8">
