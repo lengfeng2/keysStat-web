@@ -12,6 +12,7 @@ import {
 } from '@/components';
 import { DailyStats, HourlyStats } from '@/types';
 import { generateMockDailyData } from '@/utils';
+import { saveData, loadData, clearData, shouldResetHourlyData, shouldResetDailyData } from '@/utils/storage';
 
 interface RealtimeStats {
   keyboardStrokes: number;
@@ -27,6 +28,7 @@ export default function Home() {
   const [hourlyData, setHourlyData] = useState<HourlyStats[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [isMonitoring, setIsMonitoring] = useState(false);
+  const [isLoaded, setIsLoaded] = useState(false);
 
   const realtimeStatsRef = useRef<RealtimeStats>({
     keyboardStrokes: 0,
@@ -54,35 +56,84 @@ export default function Home() {
   }, [currentHour]);
 
   useEffect(() => {
-    const initialDaily = generateMockDailyData(7);
-    const initialHourly = initializeHourlyData();
+    const storedData = loadData();
     
-    const todayIndex = initialDaily.findIndex(d => d.date === today);
-    if (todayIndex !== -1) {
-      initialDaily[todayIndex] = {
-        ...initialDaily[todayIndex],
-        keyboardStrokes: 0,
-        mouseClicks: 0,
-        mouseDistance: 0,
-        scrollDistance: 0,
-      };
+    if (storedData) {
+      let { dailyData: loadedDaily, hourlyData: loadedHourly, lastSavedDate, lastSavedHour } = storedData;
+      
+      if (shouldResetDailyData(lastSavedDate)) {
+        const todayStats: DailyStats = {
+          date: today,
+          keyboardStrokes: 0,
+          mouseClicks: 0,
+          mouseDistance: 0,
+          scrollDistance: 0,
+        };
+        
+        const todayIndex = loadedDaily.findIndex(d => d.date === today);
+        if (todayIndex !== -1) {
+          loadedDaily[todayIndex] = todayStats;
+        } else {
+          loadedDaily.push(todayStats);
+        }
+        
+        loadedDaily = loadedDaily.sort((a, b) => 
+          new Date(a.date).getTime() - new Date(b.date).getTime()
+        );
+        
+        loadedHourly = initializeHourlyData();
+      } else if (shouldResetHourlyData(lastSavedHour)) {
+        loadedHourly = initializeHourlyData();
+      }
+      
+      setDailyData(loadedDaily);
+      setHourlyData(loadedHourly);
     } else {
-      initialDaily.push({
-        date: today,
-        keyboardStrokes: 0,
-        mouseClicks: 0,
-        mouseDistance: 0,
-        scrollDistance: 0,
-      });
+      const initialDaily = generateMockDailyData(7);
+      const initialHourly = initializeHourlyData();
+      
+      const todayIndex = initialDaily.findIndex(d => d.date === today);
+      if (todayIndex !== -1) {
+        initialDaily[todayIndex] = {
+          ...initialDaily[todayIndex],
+          keyboardStrokes: 0,
+          mouseClicks: 0,
+          mouseDistance: 0,
+          scrollDistance: 0,
+        };
+      } else {
+        initialDaily.push({
+          date: today,
+          keyboardStrokes: 0,
+          mouseClicks: 0,
+          mouseDistance: 0,
+          scrollDistance: 0,
+        });
+      }
+      
+      setDailyData(initialDaily);
+      setHourlyData(initialHourly);
     }
     
-    setDailyData(initialDaily);
-    setHourlyData(initialHourly);
+    setIsLoaded(true);
     setIsMonitoring(true);
-  }, [today, initializeHourlyData]);
+  }, [today, currentHour, initializeHourlyData]);
+
+  useEffect(() => {
+    if (isLoaded && dailyData.length > 0 && hourlyData.length > 0) {
+      saveData(dailyData, hourlyData);
+    }
+  }, [dailyData, hourlyData, isLoaded]);
 
   const updateStats = useCallback(() => {
     const stats = realtimeStatsRef.current;
+    
+    if (stats.keyboardStrokes === 0 && 
+        stats.mouseClicks === 0 && 
+        stats.mouseDistance === 0 && 
+        stats.scrollDistance === 0) {
+      return;
+    }
     
     setHourlyData(prev => {
       if (prev.length === 0) return prev;
@@ -170,14 +221,6 @@ export default function Home() {
     };
   }, [isMonitoring, handleKeyDown, handleMouseDown, handleMouseMove, handleWheel, updateStats]);
 
-  const todayData = dailyData[dailyData.length - 1];
-  const yesterdayData = dailyData[dailyData.length - 2];
-
-  const calculateChange = (today: number, yesterday: number) => {
-    if (yesterday === 0) return 0;
-    return ((today - yesterday) / yesterday) * 100;
-  };
-
   const handleImportData = (data: DailyStats[]) => {
     setDailyData(prev => {
       const merged = [...prev, ...data].sort((a, b) => 
@@ -190,7 +233,45 @@ export default function Home() {
     });
   };
 
-  if (!todayData) {
+  const handleClearData = () => {
+    if (window.confirm('确定要清除所有统计数据吗？此操作不可恢复。')) {
+      clearData();
+      const initialDaily = generateMockDailyData(7);
+      const initialHourly = initializeHourlyData();
+      
+      const todayIndex = initialDaily.findIndex(d => d.date === today);
+      if (todayIndex !== -1) {
+        initialDaily[todayIndex] = {
+          ...initialDaily[todayIndex],
+          keyboardStrokes: 0,
+          mouseClicks: 0,
+          mouseDistance: 0,
+          scrollDistance: 0,
+        };
+      } else {
+        initialDaily.push({
+          date: today,
+          keyboardStrokes: 0,
+          mouseClicks: 0,
+          mouseDistance: 0,
+          scrollDistance: 0,
+        });
+      }
+      
+      setDailyData(initialDaily);
+      setHourlyData(initialHourly);
+    }
+  };
+
+  const todayData = dailyData[dailyData.length - 1];
+  const yesterdayData = dailyData[dailyData.length - 2];
+
+  const calculateChange = (today: number, yesterday: number) => {
+    if (yesterday === 0) return 0;
+    return ((today - yesterday) / yesterday) * 100;
+  };
+
+  if (!todayData || !isLoaded) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-gray-500">加载中...</div>
@@ -213,9 +294,17 @@ export default function Home() {
               </p>
             </div>
             <div className="flex flex-col items-end gap-2">
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                <span className="text-sm text-green-600 dark:text-green-400">正在监控中</span>
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                  <span className="text-sm text-green-600 dark:text-green-400">正在监控中</span>
+                </div>
+                <button
+                  onClick={handleClearData}
+                  className="text-sm text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
+                >
+                  清除数据
+                </button>
               </div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
                 最后更新: {lastUpdated.toLocaleTimeString('zh-CN')}
@@ -263,6 +352,7 @@ export default function Home() {
               <h4 className="text-sm font-semibold text-blue-800 dark:text-blue-200">实时监控说明</h4>
               <p className="text-sm text-blue-600 dark:text-blue-300 mt-1">
                 现在正在实时监控您的键盘和鼠标操作。试着按下键盘、点击鼠标、移动鼠标或滚动页面，您会看到统计数据实时更新！
+                数据已自动保存到本地存储，刷新页面后仍然保留。
               </p>
             </div>
           </div>
